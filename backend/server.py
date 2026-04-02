@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -6,10 +6,10 @@ import os
 import logging
 from pathlib import Path
 from pydantic import BaseModel, Field
-from typing import List
+from typing import List, Optional, Dict, Any
 import uuid
-from datetime import datetime
-
+from datetime import datetime, timezone
+from emergentintegrations.llm.chat import LlmChat, UserMessage
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -19,40 +19,449 @@ mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
-app = FastAPI()
+EMERGENT_LLM_KEY = os.getenv('EMERGENT_LLM_KEY', '')
 
-# Create a router with the /api prefix
+app = FastAPI()
 api_router = APIRouter(prefix="/api")
 
+# Configure logging
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
 
-# Define Models
-class StatusCheck(BaseModel):
+# ============ MODELS ============
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+class LoginResponse(BaseModel):
+    user_id: str
+    name: str
+    email: str
+    token: str
+
+class Preferences(BaseModel):
+    user_id: str = ""
+    budget_min: float = 10.0
+    budget_max: float = 30.0
+    dietary_restrictions: List[str] = []
+    cuisine_preferences: List[str] = []
+    deal_preferences: List[str] = []
+    exploration_level: int = 50
+    autonomy_mode: str = "one_tap"  # "auto" or "one_tap"
+    schedule_days: List[str] = []
+    schedule_times: Dict[str, str] = {}
+    location_rules: List[Dict[str, str]] = []
+    is_active: bool = True
+
+class OrderItem(BaseModel):
+    name: str
+    price: float
+    quantity: int = 1
+
+class Order(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    user_id: str
+    restaurant_name: str
+    restaurant_image: str = ""
+    items: List[OrderItem] = []
+    total: float
+    status: str = "pending"  # pending, confirmed, preparing, delivering, delivered, cancelled
+    eta_minutes: int = 30
+    food_image: str = ""
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    confirmed_at: Optional[str] = None
+    is_autonomous: bool = False
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+class OrderSuggestion(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    user_id: str
+    restaurant_name: str
+    restaurant_image: str = ""
+    food_name: str
+    food_image: str = ""
+    total: float
+    eta_minutes: int = 30
+    description: str = ""
+    alternatives: List[Dict[str, Any]] = []
+    status: str = "suggested"  # suggested, confirmed, dismissed
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
-# Add your routes to the router instead of directly to app
+class ChatMessage(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    user_id: str
+    role: str  # "user" or "assistant"
+    content: str
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+class ChatRequest(BaseModel):
+    user_id: str
+    message: str
+    session_id: Optional[str] = None
+
+# ============ MOCK DATA ============
+
+MOCK_RESTAURANTS = [
+    {
+        "name": "Chef Mo's Diner",
+        "image": "https://images.pexels.com/photos/262978/pexels-photo-262978.jpeg?auto=compress&cs=tinysrgb&w=400",
+        "cuisine": "American",
+        "items": [
+            {"name": "Classic Burger", "price": 14.99, "image": "https://images.pexels.com/photos/28893500/pexels-photo-28893500.jpeg?auto=compress&cs=tinysrgb&w=400"},
+            {"name": "Grilled Chicken Sandwich", "price": 12.99, "image": "https://images.pexels.com/photos/1633578/pexels-photo-1633578.jpeg?auto=compress&cs=tinysrgb&w=400"},
+            {"name": "Caesar Salad", "price": 10.99, "image": "https://images.pexels.com/photos/2097090/pexels-photo-2097090.jpeg?auto=compress&cs=tinysrgb&w=400"},
+        ]
+    },
+    {
+        "name": "Sakura Ramen House",
+        "image": "https://images.pexels.com/photos/2347311/pexels-photo-2347311.jpeg?auto=compress&cs=tinysrgb&w=400",
+        "cuisine": "Japanese",
+        "items": [
+            {"name": "Tonkotsu Ramen", "price": 16.99, "image": "https://images.pexels.com/photos/6646358/pexels-photo-6646358.jpeg?auto=compress&cs=tinysrgb&w=400"},
+            {"name": "Chicken Katsu Curry", "price": 15.99, "image": "https://images.pexels.com/photos/2474661/pexels-photo-2474661.jpeg?auto=compress&cs=tinysrgb&w=400"},
+            {"name": "Edamame", "price": 5.99, "image": "https://images.pexels.com/photos/3338497/pexels-photo-3338497.jpeg?auto=compress&cs=tinysrgb&w=400"},
+        ]
+    },
+    {
+        "name": "Bella Italia",
+        "image": "https://images.pexels.com/photos/67468/pexels-photo-67468.jpeg?auto=compress&cs=tinysrgb&w=400",
+        "cuisine": "Italian",
+        "items": [
+            {"name": "Margherita Pizza", "price": 13.99, "image": "https://images.pexels.com/photos/365459/pexels-photo-365459.jpeg?auto=compress&cs=tinysrgb&w=400"},
+            {"name": "Pasta Carbonara", "price": 15.99, "image": "https://images.pexels.com/photos/1527603/pexels-photo-1527603.jpeg?auto=compress&cs=tinysrgb&w=400"},
+            {"name": "Tiramisu", "price": 8.99, "image": "https://images.pexels.com/photos/6880219/pexels-photo-6880219.jpeg?auto=compress&cs=tinysrgb&w=400"},
+        ]
+    },
+    {
+        "name": "Spice Route",
+        "image": "https://images.pexels.com/photos/2474658/pexels-photo-2474658.jpeg?auto=compress&cs=tinysrgb&w=400",
+        "cuisine": "Indian",
+        "items": [
+            {"name": "Butter Chicken", "price": 14.99, "image": "https://images.pexels.com/photos/7625056/pexels-photo-7625056.jpeg?auto=compress&cs=tinysrgb&w=400"},
+            {"name": "Vegetable Biryani", "price": 12.99, "image": "https://images.pexels.com/photos/12737656/pexels-photo-12737656.jpeg?auto=compress&cs=tinysrgb&w=400"},
+            {"name": "Samosa (3 pcs)", "price": 6.99, "image": "https://images.pexels.com/photos/9609838/pexels-photo-9609838.jpeg?auto=compress&cs=tinysrgb&w=400"},
+        ]
+    },
+    {
+        "name": "Taco Fiesta",
+        "image": "https://images.pexels.com/photos/4958641/pexels-photo-4958641.jpeg?auto=compress&cs=tinysrgb&w=400",
+        "cuisine": "Mexican",
+        "items": [
+            {"name": "Burrito Bowl", "price": 13.49, "image": "https://images.pexels.com/photos/461198/pexels-photo-461198.jpeg?auto=compress&cs=tinysrgb&w=400"},
+            {"name": "Street Tacos (3)", "price": 11.99, "image": "https://images.pexels.com/photos/2092507/pexels-photo-2092507.jpeg?auto=compress&cs=tinysrgb&w=400"},
+            {"name": "Churros", "price": 5.99, "image": "https://images.pexels.com/photos/4553027/pexels-photo-4553027.jpeg?auto=compress&cs=tinysrgb&w=400"},
+        ]
+    },
+]
+
+# ============ AUTH ENDPOINTS ============
+
+@api_router.post("/auth/login")
+async def login(req: LoginRequest):
+    """Mock DoorDash login"""
+    # Check if user exists
+    user = await db.users.find_one({"email": req.email}, {"_id": 0})
+    if not user:
+        # Create new user
+        user = {
+            "id": str(uuid.uuid4()),
+            "name": req.email.split("@")[0].title(),
+            "email": req.email,
+            "created_at": datetime.now(timezone.utc).isoformat()
+        }
+        await db.users.insert_one(user)
+        user.pop("_id", None)
+        # Create default preferences
+        prefs = Preferences(user_id=user["id"]).dict()
+        await db.preferences.insert_one(prefs)
+    return {
+        "user_id": user["id"],
+        "name": user["name"],
+        "email": user["email"],
+        "token": f"mock-token-{user['id'][:8]}"
+    }
+
+# ============ PREFERENCES ENDPOINTS ============
+
+@api_router.get("/preferences/{user_id}")
+async def get_preferences(user_id: str):
+    prefs = await db.preferences.find_one({"user_id": user_id}, {"_id": 0})
+    if not prefs:
+        prefs = Preferences(user_id=user_id).dict()
+        await db.preferences.insert_one(prefs)
+        prefs.pop("_id", None)
+    return prefs
+
+@api_router.put("/preferences/{user_id}")
+async def update_preferences(user_id: str, prefs: Preferences):
+    prefs.user_id = user_id
+    prefs_dict = prefs.dict()
+    await db.preferences.update_one(
+        {"user_id": user_id},
+        {"$set": prefs_dict},
+        upsert=True
+    )
+    return {"status": "ok", "preferences": prefs_dict}
+
+# ============ ORDERS ENDPOINTS ============
+
+@api_router.get("/orders/{user_id}")
+async def get_orders(user_id: str):
+    orders = await db.orders.find({"user_id": user_id}, {"_id": 0}).sort("created_at", -1).to_list(100)
+    return orders
+
+@api_router.get("/suggestions/{user_id}")
+async def get_suggestions(user_id: str):
+    suggestions = await db.suggestions.find(
+        {"user_id": user_id, "status": "suggested"}, {"_id": 0}
+    ).sort("created_at", -1).to_list(10)
+    return suggestions
+
+@api_router.post("/orders/generate/{user_id}")
+async def generate_order(user_id: str):
+    """AI agent generates an order suggestion based on user preferences"""
+    prefs = await db.preferences.find_one({"user_id": user_id}, {"_id": 0})
+    if not prefs:
+        prefs = Preferences(user_id=user_id).dict()
+
+    import random
+    restaurant = random.choice(MOCK_RESTAURANTS)
+    item = random.choice(restaurant["items"])
+
+    delivery_fee = round(random.uniform(1.99, 4.99), 2)
+    tax = round(item["price"] * 0.08, 2)
+    total = round(item["price"] + delivery_fee + tax, 2)
+    eta = random.randint(20, 45)
+
+    # Generate alternatives
+    alternatives = []
+    other_restaurants = [r for r in MOCK_RESTAURANTS if r["name"] != restaurant["name"]]
+    for alt_r in random.sample(other_restaurants, min(2, len(other_restaurants))):
+        alt_item = random.choice(alt_r["items"])
+        alt_total = round(alt_item["price"] + delivery_fee + tax, 2)
+        alternatives.append({
+            "restaurant_name": alt_r["name"],
+            "food_name": alt_item["name"],
+            "food_image": alt_item["image"],
+            "total": alt_total,
+            "eta_minutes": random.randint(20, 45),
+        })
+
+    suggestion = OrderSuggestion(
+        user_id=user_id,
+        restaurant_name=restaurant["name"],
+        restaurant_image=restaurant["image"],
+        food_name=item["name"],
+        food_image=item["image"],
+        total=total,
+        eta_minutes=eta,
+        description=f"{item['name']} from {restaurant['name']}",
+        alternatives=alternatives,
+    )
+
+    suggestion_dict = suggestion.dict()
+    await db.suggestions.insert_one(suggestion_dict)
+    suggestion_dict.pop("_id", None)
+
+    # If autonomous mode, auto-confirm
+    if prefs.get("autonomy_mode") == "auto":
+        order = Order(
+            user_id=user_id,
+            restaurant_name=restaurant["name"],
+            restaurant_image=restaurant["image"],
+            items=[OrderItem(name=item["name"], price=item["price"])],
+            total=total,
+            status="confirmed",
+            eta_minutes=eta,
+            food_image=item["image"],
+            confirmed_at=datetime.now(timezone.utc).isoformat(),
+            is_autonomous=True,
+        )
+        order_dict = order.dict()
+        await db.orders.insert_one(order_dict)
+        order_dict.pop("_id", None)
+        suggestion_dict["status"] = "auto_confirmed"
+        suggestion_dict["order"] = order_dict
+        await db.suggestions.update_one({"id": suggestion.id}, {"$set": {"status": "auto_confirmed"}})
+
+    return suggestion_dict
+
+@api_router.post("/orders/confirm/{suggestion_id}")
+async def confirm_order(suggestion_id: str):
+    """Confirm a suggested order"""
+    suggestion = await db.suggestions.find_one({"id": suggestion_id}, {"_id": 0})
+    if not suggestion:
+        raise HTTPException(status_code=404, detail="Suggestion not found")
+
+    order = Order(
+        user_id=suggestion["user_id"],
+        restaurant_name=suggestion["restaurant_name"],
+        restaurant_image=suggestion.get("restaurant_image", ""),
+        items=[OrderItem(name=suggestion["food_name"], price=suggestion["total"])],
+        total=suggestion["total"],
+        status="confirmed",
+        eta_minutes=suggestion["eta_minutes"],
+        food_image=suggestion.get("food_image", ""),
+        confirmed_at=datetime.now(timezone.utc).isoformat(),
+    )
+    order_dict = order.dict()
+    await db.orders.insert_one(order_dict)
+    order_dict.pop("_id", None)
+
+    await db.suggestions.update_one({"id": suggestion_id}, {"$set": {"status": "confirmed"}})
+
+    return order_dict
+
+@api_router.post("/orders/dismiss/{suggestion_id}")
+async def dismiss_suggestion(suggestion_id: str):
+    """Dismiss a suggested order"""
+    await db.suggestions.update_one({"id": suggestion_id}, {"$set": {"status": "dismissed"}})
+    return {"status": "ok"}
+
+# ============ CHAT ENDPOINTS ============
+
+chat_sessions: Dict[str, LlmChat] = {}
+
+@api_router.post("/chat")
+async def chat(req: ChatRequest):
+    session_id = req.session_id or f"chat-{req.user_id}"
+
+    # Get or create chat session
+    if session_id not in chat_sessions:
+        prefs = await db.preferences.find_one({"user_id": req.user_id}, {"_id": 0})
+        pref_context = ""
+        if prefs:
+            dietary = ", ".join(prefs.get("dietary_restrictions", [])) or "None"
+            cuisines = ", ".join(prefs.get("cuisine_preferences", [])) or "Any"
+            budget = f"${prefs.get('budget_min', 10)}-${prefs.get('budget_max', 30)}"
+            pref_context = f"\nUser preferences: Budget {budget}, Dietary: {dietary}, Cuisines: {cuisines}"
+
+        system_msg = f"""You are DoorDash Ahead, an AI food ordering assistant. You help users decide what to eat based on their preferences and mood. Be friendly, concise, and suggest specific dishes from restaurants. Keep responses short (2-3 sentences max).{pref_context}
+
+Available restaurants: {', '.join(r['name'] + ' (' + r['cuisine'] + ')' for r in MOCK_RESTAURANTS)}"""
+
+        chat_instance = LlmChat(
+            api_key=EMERGENT_LLM_KEY,
+            session_id=session_id,
+            system_message=system_msg,
+        )
+        chat_instance.with_model("openai", "gpt-5.2")
+        chat_sessions[session_id] = chat_instance
+
+    # Save user message
+    user_msg = ChatMessage(user_id=req.user_id, role="user", content=req.message)
+    user_msg_dict = user_msg.dict()
+    await db.chat_messages.insert_one(user_msg_dict)
+    user_msg_dict.pop("_id", None)
+
+    # Send to LLM
+    try:
+        response_text = await chat_sessions[session_id].send_message(
+            UserMessage(text=req.message)
+        )
+    except Exception as e:
+        logger.error(f"Chat error: {e}")
+        response_text = "I'm having trouble connecting right now. Try again in a moment!"
+
+    # Save assistant message
+    assistant_msg = ChatMessage(user_id=req.user_id, role="assistant", content=response_text)
+    assistant_msg_dict = assistant_msg.dict()
+    await db.chat_messages.insert_one(assistant_msg_dict)
+    assistant_msg_dict.pop("_id", None)
+
+    return {"response": response_text, "message": assistant_msg_dict}
+
+@api_router.get("/chat/history/{user_id}")
+async def get_chat_history(user_id: str):
+    messages = await db.chat_messages.find(
+        {"user_id": user_id}, {"_id": 0}
+    ).sort("created_at", 1).to_list(100)
+    return messages
+
+@api_router.delete("/chat/history/{user_id}")
+async def clear_chat_history(user_id: str):
+    await db.chat_messages.delete_many({"user_id": user_id})
+    session_key = f"chat-{user_id}"
+    if session_key in chat_sessions:
+        del chat_sessions[session_key]
+    return {"status": "ok"}
+
+# ============ SEED DATA ============
+
+@api_router.post("/seed")
+async def seed_data():
+    """Seed some sample orders for demo purposes"""
+    # Check if demo user exists
+    demo_user = await db.users.find_one({"email": "demo@doordash.com"}, {"_id": 0})
+    if not demo_user:
+        demo_user = {
+            "id": "demo-user-001",
+            "name": "Alex Johnson",
+            "email": "demo@doordash.com",
+            "created_at": datetime.now(timezone.utc).isoformat()
+        }
+        await db.users.insert_one(demo_user)
+
+    # Default preferences
+    await db.preferences.update_one(
+        {"user_id": "demo-user-001"},
+        {"$set": Preferences(
+            user_id="demo-user-001",
+            budget_min=10,
+            budget_max=25,
+            dietary_restrictions=["No Peanuts"],
+            cuisine_preferences=["Japanese", "Italian"],
+            deal_preferences=["BOGO"],
+            exploration_level=60,
+            autonomy_mode="one_tap",
+            schedule_days=["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"],
+            location_rules=[{"location": "Office", "active": "true"}],
+            is_active=True,
+        ).dict()},
+        upsert=True,
+    )
+
+    # Sample past orders
+    sample_orders = [
+        Order(
+            user_id="demo-user-001",
+            restaurant_name="Sakura Ramen House",
+            restaurant_image="https://images.pexels.com/photos/2347311/pexels-photo-2347311.jpeg?auto=compress&cs=tinysrgb&w=400",
+            items=[OrderItem(name="Tonkotsu Ramen", price=16.99)],
+            total=20.48,
+            status="delivered",
+            eta_minutes=25,
+            food_image="https://images.pexels.com/photos/6646358/pexels-photo-6646358.jpeg?auto=compress&cs=tinysrgb&w=400",
+            confirmed_at=datetime.now(timezone.utc).isoformat(),
+        ),
+        Order(
+            user_id="demo-user-001",
+            restaurant_name="Bella Italia",
+            restaurant_image="https://images.pexels.com/photos/67468/pexels-photo-67468.jpeg?auto=compress&cs=tinysrgb&w=400",
+            items=[OrderItem(name="Margherita Pizza", price=13.99)],
+            total=17.26,
+            status="delivered",
+            eta_minutes=35,
+            food_image="https://images.pexels.com/photos/365459/pexels-photo-365459.jpeg?auto=compress&cs=tinysrgb&w=400",
+            confirmed_at=datetime.now(timezone.utc).isoformat(),
+        ),
+    ]
+
+    for order in sample_orders:
+        existing = await db.orders.find_one({"id": order.id})
+        if not existing:
+            await db.orders.insert_one(order.dict())
+
+    return {"status": "seeded", "user_id": "demo-user-001"}
+
+@api_router.get("/restaurants")
+async def get_restaurants():
+    return MOCK_RESTAURANTS
+
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "DoorDash Ahead API"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.dict()
-    status_obj = StatusCheck(**status_dict)
-    _ = await db.status_checks.insert_one(status_obj.dict())
-    return status_obj
-
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    status_checks = await db.status_checks.find().to_list(1000)
-    return [StatusCheck(**status_check) for status_check in status_checks]
-
-# Include the router in the main app
 app.include_router(api_router)
 
 app.add_middleware(
@@ -62,13 +471,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
