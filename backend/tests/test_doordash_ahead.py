@@ -328,5 +328,209 @@ class TestSeed:
         print(f"✓ Seeded demo data for user {data['user_id']}")
 
 
+class TestSubscription:
+    """Subscription tier endpoints tests"""
+
+    @pytest.fixture
+    def test_user(self):
+        """Create a test user"""
+        response = requests.post(f"{BASE_URL}/api/auth/login", json={
+            "email": f"test_sub_{int(time.time())}@example.com",
+            "password": "test"
+        })
+        return response.json()["user_id"]
+
+    def test_get_subscription_tiers(self):
+        """Test fetching all subscription tiers"""
+        response = requests.get(f"{BASE_URL}/api/subscription/tiers")
+        assert response.status_code == 200, f"Get tiers failed: {response.text}"
+        
+        data = response.json()
+        assert isinstance(data, dict), "Response should be a dict"
+        
+        # Verify all 3 tiers exist
+        assert "free" in data, "Missing 'free' tier"
+        assert "basic" in data, "Missing 'basic' tier"
+        assert "premium" in data, "Missing 'premium' tier"
+        
+        # Verify free tier structure and price
+        free_tier = data["free"]
+        assert free_tier["name"] == "Free"
+        assert free_tier["price"] == 0, f"Free tier price should be 0, got {free_tier['price']}"
+        assert "features" in free_tier
+        assert isinstance(free_tier["features"], list)
+        
+        # Verify basic tier structure and price
+        basic_tier = data["basic"]
+        assert basic_tier["name"] == "Ahead Basic"
+        assert basic_tier["price"] == 4.99, f"Basic tier price should be 4.99, got {basic_tier['price']}"
+        assert "features" in basic_tier
+        
+        # Verify premium tier structure and price
+        premium_tier = data["premium"]
+        assert premium_tier["name"] == "Ahead Premium"
+        assert premium_tier["price"] == 9.99, f"Premium tier price should be 9.99, got {premium_tier['price']}"
+        assert "features" in premium_tier
+        
+        print(f"✓ Fetched 3 subscription tiers: Free ($0), Basic ($4.99), Premium ($9.99)")
+
+    def test_get_user_subscription(self, test_user):
+        """Test fetching user's current subscription"""
+        response = requests.get(f"{BASE_URL}/api/subscription/{test_user}")
+        assert response.status_code == 200, f"Get subscription failed: {response.text}"
+        
+        data = response.json()
+        assert "user_id" in data
+        assert data["user_id"] == test_user
+        assert "tier" in data
+        assert data["tier"] in ["free", "basic", "premium"], f"Invalid tier: {data['tier']}"
+        assert "tier_info" in data, "Missing tier_info"
+        assert "started_at" in data
+        
+        # Verify tier_info structure
+        tier_info = data["tier_info"]
+        assert "name" in tier_info
+        assert "price" in tier_info
+        assert "features" in tier_info
+        
+        print(f"✓ Fetched subscription for user {test_user}: {tier_info['name']} (${tier_info['price']})")
+
+    def test_update_subscription_to_basic(self, test_user):
+        """Test upgrading subscription to basic tier"""
+        response = requests.put(
+            f"{BASE_URL}/api/subscription/{test_user}",
+            json={"tier": "basic"}
+        )
+        assert response.status_code == 200, f"Update subscription failed: {response.text}"
+        
+        data = response.json()
+        assert data["status"] == "ok"
+        assert "subscription" in data
+        
+        subscription = data["subscription"]
+        assert subscription["tier"] == "basic"
+        assert subscription["tier_info"]["name"] == "Ahead Basic"
+        assert subscription["tier_info"]["price"] == 4.99
+        
+        # Verify persistence with GET
+        get_response = requests.get(f"{BASE_URL}/api/subscription/{test_user}")
+        assert get_response.status_code == 200
+        saved_sub = get_response.json()
+        assert saved_sub["tier"] == "basic", "Subscription tier not persisted"
+        
+        print(f"✓ Updated subscription to Basic and verified persistence")
+
+    def test_update_subscription_to_premium(self, test_user):
+        """Test upgrading subscription to premium tier"""
+        response = requests.put(
+            f"{BASE_URL}/api/subscription/{test_user}",
+            json={"tier": "premium"}
+        )
+        assert response.status_code == 200, f"Update subscription failed: {response.text}"
+        
+        data = response.json()
+        subscription = data["subscription"]
+        assert subscription["tier"] == "premium"
+        assert subscription["tier_info"]["name"] == "Ahead Premium"
+        assert subscription["tier_info"]["price"] == 9.99
+        
+        # Verify persistence
+        get_response = requests.get(f"{BASE_URL}/api/subscription/{test_user}")
+        saved_sub = get_response.json()
+        assert saved_sub["tier"] == "premium", "Premium subscription not persisted"
+        
+        print(f"✓ Updated subscription to Premium and verified persistence")
+
+    def test_update_subscription_invalid_tier(self, test_user):
+        """Test updating subscription with invalid tier returns error"""
+        response = requests.put(
+            f"{BASE_URL}/api/subscription/{test_user}",
+            json={"tier": "invalid_tier"}
+        )
+        assert response.status_code == 400, "Should return 400 for invalid tier"
+        print(f"✓ Invalid tier correctly rejected with 400 error")
+
+
+class TestAnalytics:
+    """Spending analytics endpoint tests"""
+
+    @pytest.fixture
+    def demo_user(self):
+        """Use demo user with seeded orders"""
+        # Seed demo data first
+        seed_response = requests.post(f"{BASE_URL}/api/seed")
+        assert seed_response.status_code == 200
+        return seed_response.json()["user_id"]
+
+    def test_get_analytics_with_orders(self, demo_user):
+        """Test fetching analytics for user with order history"""
+        response = requests.get(f"{BASE_URL}/api/analytics/{demo_user}")
+        assert response.status_code == 200, f"Get analytics failed: {response.text}"
+        
+        data = response.json()
+        
+        # Verify all required fields exist
+        assert "total_spent" in data
+        assert "order_count" in data
+        assert "avg_order_value" in data
+        assert "spending_by_restaurant" in data
+        assert "top_items" in data
+        
+        # Verify data types and values
+        assert isinstance(data["total_spent"], (int, float))
+        assert isinstance(data["order_count"], int)
+        assert isinstance(data["avg_order_value"], (int, float))
+        assert isinstance(data["spending_by_restaurant"], list)
+        assert isinstance(data["top_items"], list)
+        
+        # Demo user should have 8 seeded orders
+        assert data["order_count"] == 8, f"Expected 8 orders, got {data['order_count']}"
+        assert data["total_spent"] > 0, "Total spent should be greater than 0"
+        assert data["avg_order_value"] > 0, "Avg order value should be greater than 0"
+        
+        # Verify spending_by_restaurant structure
+        if len(data["spending_by_restaurant"]) > 0:
+            restaurant = data["spending_by_restaurant"][0]
+            assert "name" in restaurant
+            assert "total" in restaurant
+            assert "count" in restaurant
+            assert isinstance(restaurant["total"], (int, float))
+            assert isinstance(restaurant["count"], int)
+        
+        # Verify top_items structure
+        if len(data["top_items"]) > 0:
+            item = data["top_items"][0]
+            assert "name" in item
+            assert "count" in item
+            assert "total_spent" in item
+            assert isinstance(item["count"], int)
+            assert isinstance(item["total_spent"], (int, float))
+        
+        print(f"✓ Analytics: ${data['total_spent']:.2f} spent, {data['order_count']} orders, ${data['avg_order_value']:.2f} avg")
+        print(f"  - {len(data['spending_by_restaurant'])} restaurants, {len(data['top_items'])} top items")
+
+    def test_get_analytics_no_orders(self):
+        """Test fetching analytics for user with no orders"""
+        # Create new user with no orders
+        response = requests.post(f"{BASE_URL}/api/auth/login", json={
+            "email": f"test_analytics_empty_{int(time.time())}@example.com",
+            "password": "test"
+        })
+        user_id = response.json()["user_id"]
+        
+        # Get analytics
+        analytics_response = requests.get(f"{BASE_URL}/api/analytics/{user_id}")
+        assert analytics_response.status_code == 200
+        
+        data = analytics_response.json()
+        assert data["total_spent"] == 0
+        assert data["order_count"] == 0
+        assert data["avg_order_value"] == 0
+        assert len(data["spending_by_restaurant"]) == 0
+        assert len(data["top_items"]) == 0
+        
+        print(f"✓ Analytics for user with no orders: all zeros")
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

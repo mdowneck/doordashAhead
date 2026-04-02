@@ -99,6 +99,36 @@ class ChatRequest(BaseModel):
     message: str
     session_id: Optional[str] = None
 
+class Subscription(BaseModel):
+    user_id: str
+    tier: str = "free"  # "free", "basic", "premium"
+    started_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    expires_at: Optional[str] = None
+
+class SubscriptionUpdateRequest(BaseModel):
+    tier: str  # "free", "basic", "premium"
+
+SUBSCRIPTION_TIERS = {
+    "free": {
+        "name": "Free",
+        "price": 0,
+        "features": ["3 AI suggestions/day", "Basic food chat"],
+        "daily_limit": 3,
+    },
+    "basic": {
+        "name": "Ahead Basic",
+        "price": 4.99,
+        "features": ["Unlimited AI suggestions", "One-tap ordering", "Spending analytics", "Cuisine insights"],
+        "daily_limit": 999,
+    },
+    "premium": {
+        "name": "Ahead Premium",
+        "price": 9.99,
+        "features": ["Everything in Basic", "Autonomous ordering", "Priority delivery", "Advanced analytics", "Meal planning"],
+        "daily_limit": 999,
+    },
+}
+
 # ============ MOCK DATA ============
 
 MOCK_RESTAURANTS = [
@@ -386,6 +416,113 @@ async def clear_chat_history(user_id: str):
         del chat_sessions[session_key]
     return {"status": "ok"}
 
+# ============ SUBSCRIPTION ENDPOINTS ============
+
+@api_router.get("/subscription/tiers")
+async def get_subscription_tiers():
+    return SUBSCRIPTION_TIERS
+
+@api_router.get("/subscription/{user_id}")
+async def get_subscription(user_id: str):
+    sub = await db.subscriptions.find_one({"user_id": user_id}, {"_id": 0})
+    if not sub:
+        sub = Subscription(user_id=user_id).dict()
+        await db.subscriptions.insert_one(sub)
+        sub.pop("_id", None)
+    tier_info = SUBSCRIPTION_TIERS.get(sub.get("tier", "free"), SUBSCRIPTION_TIERS["free"])
+    return {**sub, "tier_info": tier_info}
+
+@api_router.put("/subscription/{user_id}")
+async def update_subscription(user_id: str, req: SubscriptionUpdateRequest):
+    if req.tier not in SUBSCRIPTION_TIERS:
+        raise HTTPException(status_code=400, detail="Invalid tier")
+    sub_data = {
+        "user_id": user_id,
+        "tier": req.tier,
+        "started_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.subscriptions.update_one(
+        {"user_id": user_id}, {"$set": sub_data}, upsert=True
+    )
+    tier_info = SUBSCRIPTION_TIERS[req.tier]
+    return {"status": "ok", "subscription": {**sub_data, "tier_info": tier_info}}
+
+# ============ ANALYTICS ENDPOINTS ============
+
+@api_router.get("/analytics/{user_id}")
+async def get_analytics(user_id: str):
+    """Get spending analytics for a user"""
+    orders = await db.orders.find(
+        {"user_id": user_id, "status": {"$in": ["confirmed", "delivered"]}},
+        {"_id": 0}
+    ).sort("created_at", -1).to_list(500)
+
+    if not orders:
+        return {
+            "total_spent": 0,
+            "order_count": 0,
+            "avg_order_value": 0,
+            "spending_by_restaurant": [],
+            "spending_by_week": [],
+            "top_items": [],
+            "monthly_trend": [],
+        }
+
+    total_spent = sum(o.get("total", 0) for o in orders)
+    order_count = len(orders)
+    avg_order_value = round(total_spent / order_count, 2) if order_count else 0
+
+    # Spending by restaurant
+    restaurant_spending: Dict[str, Dict[str, Any]] = {}
+    for o in orders:
+        rname = o.get("restaurant_name", "Unknown")
+        if rname not in restaurant_spending:
+            restaurant_spending[rname] = {"name": rname, "total": 0, "count": 0, "image": o.get("restaurant_image", "")}
+        restaurant_spending[rname]["total"] = round(restaurant_spending[rname]["total"] + o.get("total", 0), 2)
+        restaurant_spending[rname]["count"] += 1
+    spending_by_restaurant = sorted(restaurant_spending.values(), key=lambda x: x["total"], reverse=True)
+
+    # Top items
+    item_counts: Dict[str, Dict[str, Any]] = {}
+    for o in orders:
+        for item in o.get("items", []):
+            iname = item.get("name", "Unknown")
+            if iname not in item_counts:
+                item_counts[iname] = {"name": iname, "count": 0, "total_spent": 0}
+            item_counts[iname]["count"] += item.get("quantity", 1)
+            item_counts[iname]["total_spent"] = round(item_counts[iname]["total_spent"] + item.get("price", 0), 2)
+    top_items = sorted(item_counts.values(), key=lambda x: x["count"], reverse=True)[:5]
+
+    # Monthly trend (group by month)
+    from collections import defaultdict
+    monthly: Dict[str, float] = defaultdict(float)
+    weekly: Dict[str, float] = defaultdict(float)
+    for o in orders:
+        created = o.get("created_at", "")
+        if created:
+            try:
+                dt = datetime.fromisoformat(created.replace("Z", "+00:00"))
+                month_key = dt.strftime("%Y-%m")
+                monthly[month_key] = round(monthly[month_key] + o.get("total", 0), 2)
+                # Week number
+                week_key = dt.strftime("%Y-W%W")
+                weekly[week_key] = round(weekly[week_key] + o.get("total", 0), 2)
+            except Exception:
+                pass
+
+    monthly_trend = [{"month": k, "total": v} for k, v in sorted(monthly.items())]
+    spending_by_week = [{"week": k, "total": v} for k, v in sorted(weekly.items())]
+
+    return {
+        "total_spent": round(total_spent, 2),
+        "order_count": order_count,
+        "avg_order_value": avg_order_value,
+        "spending_by_restaurant": spending_by_restaurant,
+        "spending_by_week": spending_by_week,
+        "top_items": top_items,
+        "monthly_trend": monthly_trend,
+    }
+
 # ============ SEED DATA ============
 
 @api_router.post("/seed")
@@ -402,11 +539,13 @@ async def seed_data():
         }
         await db.users.insert_one(demo_user)
 
+    uid = demo_user["id"]
+
     # Default preferences
     await db.preferences.update_one(
-        {"user_id": "demo-user-001"},
+        {"user_id": uid},
         {"$set": Preferences(
-            user_id="demo-user-001",
+            user_id=uid,
             budget_min=10,
             budget_max=25,
             dietary_restrictions=["No Peanuts"],
@@ -421,38 +560,65 @@ async def seed_data():
         upsert=True,
     )
 
-    # Sample past orders
+    # Sample past orders - varied for analytics
+    from datetime import timedelta
+    now = datetime.now(timezone.utc)
     sample_orders = [
-        Order(
-            user_id="demo-user-001",
-            restaurant_name="Sakura Ramen House",
-            restaurant_image="https://images.pexels.com/photos/2347311/pexels-photo-2347311.jpeg?auto=compress&cs=tinysrgb&w=400",
-            items=[OrderItem(name="Tonkotsu Ramen", price=16.99)],
-            total=20.48,
-            status="delivered",
-            eta_minutes=25,
-            food_image="https://images.pexels.com/photos/6646358/pexels-photo-6646358.jpeg?auto=compress&cs=tinysrgb&w=400",
-            confirmed_at=datetime.now(timezone.utc).isoformat(),
-        ),
-        Order(
-            user_id="demo-user-001",
-            restaurant_name="Bella Italia",
-            restaurant_image="https://images.pexels.com/photos/67468/pexels-photo-67468.jpeg?auto=compress&cs=tinysrgb&w=400",
-            items=[OrderItem(name="Margherita Pizza", price=13.99)],
-            total=17.26,
-            status="delivered",
-            eta_minutes=35,
-            food_image="https://images.pexels.com/photos/365459/pexels-photo-365459.jpeg?auto=compress&cs=tinysrgb&w=400",
-            confirmed_at=datetime.now(timezone.utc).isoformat(),
-        ),
+        Order(user_id=uid, restaurant_name="Sakura Ramen House",
+              restaurant_image="https://images.pexels.com/photos/2347311/pexels-photo-2347311.jpeg?auto=compress&cs=tinysrgb&w=400",
+              items=[OrderItem(name="Tonkotsu Ramen", price=16.99)], total=20.48, status="delivered", eta_minutes=25,
+              food_image="https://images.pexels.com/photos/6646358/pexels-photo-6646358.jpeg?auto=compress&cs=tinysrgb&w=400",
+              created_at=(now - timedelta(days=1)).isoformat(), confirmed_at=(now - timedelta(days=1)).isoformat()),
+        Order(user_id=uid, restaurant_name="Bella Italia",
+              restaurant_image="https://images.pexels.com/photos/67468/pexels-photo-67468.jpeg?auto=compress&cs=tinysrgb&w=400",
+              items=[OrderItem(name="Margherita Pizza", price=13.99)], total=17.26, status="delivered", eta_minutes=35,
+              food_image="https://images.pexels.com/photos/365459/pexels-photo-365459.jpeg?auto=compress&cs=tinysrgb&w=400",
+              created_at=(now - timedelta(days=3)).isoformat(), confirmed_at=(now - timedelta(days=3)).isoformat()),
+        Order(user_id=uid, restaurant_name="Chef Mo's Diner",
+              restaurant_image="https://images.pexels.com/photos/262978/pexels-photo-262978.jpeg?auto=compress&cs=tinysrgb&w=400",
+              items=[OrderItem(name="Classic Burger", price=14.99)], total=19.47, status="delivered", eta_minutes=20,
+              food_image="https://images.pexels.com/photos/28893500/pexels-photo-28893500.jpeg?auto=compress&cs=tinysrgb&w=400",
+              created_at=(now - timedelta(days=5)).isoformat(), confirmed_at=(now - timedelta(days=5)).isoformat()),
+        Order(user_id=uid, restaurant_name="Spice Route",
+              restaurant_image="https://images.pexels.com/photos/2474658/pexels-photo-2474658.jpeg?auto=compress&cs=tinysrgb&w=400",
+              items=[OrderItem(name="Butter Chicken", price=14.99)], total=19.47, status="delivered", eta_minutes=30,
+              food_image="https://images.pexels.com/photos/7625056/pexels-photo-7625056.jpeg?auto=compress&cs=tinysrgb&w=400",
+              created_at=(now - timedelta(days=7)).isoformat(), confirmed_at=(now - timedelta(days=7)).isoformat()),
+        Order(user_id=uid, restaurant_name="Taco Fiesta",
+              restaurant_image="https://images.pexels.com/photos/4958641/pexels-photo-4958641.jpeg?auto=compress&cs=tinysrgb&w=400",
+              items=[OrderItem(name="Burrito Bowl", price=13.49)], total=17.97, status="delivered", eta_minutes=25,
+              food_image="https://images.pexels.com/photos/461198/pexels-photo-461198.jpeg?auto=compress&cs=tinysrgb&w=400",
+              created_at=(now - timedelta(days=10)).isoformat(), confirmed_at=(now - timedelta(days=10)).isoformat()),
+        Order(user_id=uid, restaurant_name="Sakura Ramen House",
+              restaurant_image="https://images.pexels.com/photos/2347311/pexels-photo-2347311.jpeg?auto=compress&cs=tinysrgb&w=400",
+              items=[OrderItem(name="Chicken Katsu Curry", price=15.99)], total=20.47, status="delivered", eta_minutes=30,
+              food_image="https://images.pexels.com/photos/2474661/pexels-photo-2474661.jpeg?auto=compress&cs=tinysrgb&w=400",
+              created_at=(now - timedelta(days=14)).isoformat(), confirmed_at=(now - timedelta(days=14)).isoformat()),
+        Order(user_id=uid, restaurant_name="Bella Italia",
+              restaurant_image="https://images.pexels.com/photos/67468/pexels-photo-67468.jpeg?auto=compress&cs=tinysrgb&w=400",
+              items=[OrderItem(name="Pasta Carbonara", price=15.99)], total=20.47, status="delivered", eta_minutes=30,
+              food_image="https://images.pexels.com/photos/1527603/pexels-photo-1527603.jpeg?auto=compress&cs=tinysrgb&w=400",
+              created_at=(now - timedelta(days=18)).isoformat(), confirmed_at=(now - timedelta(days=18)).isoformat()),
+        Order(user_id=uid, restaurant_name="Chef Mo's Diner",
+              restaurant_image="https://images.pexels.com/photos/262978/pexels-photo-262978.jpeg?auto=compress&cs=tinysrgb&w=400",
+              items=[OrderItem(name="Grilled Chicken Sandwich", price=12.99)], total=17.47, status="delivered", eta_minutes=22,
+              food_image="https://images.pexels.com/photos/1633578/pexels-photo-1633578.jpeg?auto=compress&cs=tinysrgb&w=400",
+              created_at=(now - timedelta(days=21)).isoformat(), confirmed_at=(now - timedelta(days=21)).isoformat()),
     ]
 
+    # Clear old seed orders and insert fresh
+    await db.orders.delete_many({"user_id": uid})
     for order in sample_orders:
-        existing = await db.orders.find_one({"id": order.id})
-        if not existing:
-            await db.orders.insert_one(order.dict())
+        await db.orders.insert_one(order.dict())
 
-    return {"status": "seeded", "user_id": "demo-user-001"}
+    # Default subscription for demo
+    await db.subscriptions.update_one(
+        {"user_id": uid},
+        {"$set": Subscription(user_id=uid, tier="basic").dict()},
+        upsert=True,
+    )
+
+    return {"status": "seeded", "user_id": uid}
 
 @api_router.get("/restaurants")
 async def get_restaurants():

@@ -15,7 +15,7 @@ const CUISINE_OPTIONS = ['American', 'Japanese', 'Italian', 'Indian', 'Mexican',
 const DEAL_OPTIONS = ['BOGO', 'Free Delivery', '20% Off', 'Loyalty Rewards', 'New Restaurant Deals'];
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
-type SubTab = 'orders' | 'settings' | 'chat';
+type SubTab = 'orders' | 'settings' | 'chat' | 'insights';
 
 export default function AheadScreen() {
   const { colors } = useTheme();
@@ -31,6 +31,9 @@ export default function AheadScreen() {
   const [chatLoading, setChatLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [notification, setNotification] = useState<any>(null);
+  const [analytics, setAnalytics] = useState<any>(null);
+  const [subscription, setSubscription] = useState<any>(null);
+  const [tiers, setTiers] = useState<any>(null);
   const scrollRef = useRef<ScrollView>(null);
   const notifAnim = useRef(new Animated.Value(-200)).current;
 
@@ -39,16 +42,22 @@ export default function AheadScreen() {
   const fetchData = useCallback(async () => {
     if (!userId) return;
     try {
-      const [prefsRes, ordersRes, suggestRes, chatRes] = await Promise.all([
+      const [prefsRes, ordersRes, suggestRes, chatRes, analyticsRes, subRes, tiersRes] = await Promise.all([
         fetch(`${BACKEND_URL}/api/preferences/${userId}`),
         fetch(`${BACKEND_URL}/api/orders/${userId}`),
         fetch(`${BACKEND_URL}/api/suggestions/${userId}`),
         fetch(`${BACKEND_URL}/api/chat/history/${userId}`),
+        fetch(`${BACKEND_URL}/api/analytics/${userId}`),
+        fetch(`${BACKEND_URL}/api/subscription/${userId}`),
+        fetch(`${BACKEND_URL}/api/subscription/tiers`),
       ]);
       setPreferences(await prefsRes.json());
       setOrders(await ordersRes.json());
       setSuggestions(await suggestRes.json());
       setChatMessages(await chatRes.json());
+      setAnalytics(await analyticsRes.json());
+      setSubscription(await subRes.json());
+      setTiers(await tiersRes.json());
     } catch (e) {}
   }, [userId]);
 
@@ -155,6 +164,22 @@ export default function AheadScreen() {
     } catch (e) {}
   };
 
+  // Upgrade subscription
+  const upgradeTier = async (tier: string) => {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/subscription/${userId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tier }),
+      });
+      const data = await res.json();
+      setSubscription(data.subscription);
+      Alert.alert('Plan Updated', `You're now on the ${tier === 'free' ? 'Free' : tier === 'basic' ? 'Ahead Basic' : 'Ahead Premium'} plan!`);
+    } catch (e) {
+      Alert.alert('Error', 'Could not update plan');
+    }
+  };
+
   const togglePill = (list: string[], item: string, key: string) => {
     const updated = list.includes(item) ? list.filter(i => i !== item) : [...list, item];
     savePreferences({ [key]: updated });
@@ -164,23 +189,23 @@ export default function AheadScreen() {
 
   const renderSubTabs = () => (
     <View style={[styles.subTabBar, { borderColor: colors.border }]}>
-      {(['orders', 'settings', 'chat'] as SubTab[]).map(tab => (
-        <TouchableOpacity
-          key={tab}
-          testID={`ahead-subtab-${tab}`}
-          style={[styles.subTab, subTab === tab && { borderBottomColor: colors.primary, borderBottomWidth: 2 }]}
-          onPress={() => setSubTab(tab)}
-        >
-          <Ionicons
-            name={tab === 'orders' ? 'time-outline' : tab === 'settings' ? 'settings-outline' : 'chatbubble-outline'}
-            size={18}
-            color={subTab === tab ? colors.primary : colors.mutedForeground}
-          />
-          <Text style={[styles.subTabText, { color: subTab === tab ? colors.primary : colors.mutedForeground }]}>
-            {tab === 'orders' ? 'Orders' : tab === 'settings' ? 'Settings' : 'Chat'}
-          </Text>
-        </TouchableOpacity>
-      ))}
+      {(['orders', 'insights', 'settings', 'chat'] as SubTab[]).map(tab => {
+        const iconName = tab === 'orders' ? 'time-outline' : tab === 'insights' ? 'analytics-outline' : tab === 'settings' ? 'settings-outline' : 'chatbubble-outline';
+        const label = tab === 'orders' ? 'Orders' : tab === 'insights' ? 'Insights' : tab === 'settings' ? 'Settings' : 'Chat';
+        return (
+          <TouchableOpacity
+            key={tab}
+            testID={`ahead-subtab-${tab}`}
+            style={[styles.subTab, subTab === tab && { borderBottomColor: colors.primary, borderBottomWidth: 2 }]}
+            onPress={() => setSubTab(tab)}
+          >
+            <Ionicons name={iconName as any} size={18} color={subTab === tab ? colors.primary : colors.mutedForeground} />
+            <Text style={[styles.subTabText, { color: subTab === tab ? colors.primary : colors.mutedForeground }]}>
+              {label}
+            </Text>
+          </TouchableOpacity>
+        );
+      })}
     </View>
   );
 
@@ -554,6 +579,137 @@ export default function AheadScreen() {
     </KeyboardAvoidingView>
   );
 
+  const renderInsights = () => {
+    const maxSpend = analytics?.spending_by_restaurant?.length > 0
+      ? Math.max(...analytics.spending_by_restaurant.map((r: any) => r.total))
+      : 1;
+
+    return (
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={styles.scrollContent}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />}
+      >
+        {/* Subscription Banner */}
+        <View style={[styles.subBanner, { backgroundColor: subscription?.tier === 'premium' ? '#7B61FF' : subscription?.tier === 'basic' ? colors.primary : colors.muted, borderColor: colors.border }]}>
+          <View style={styles.subBannerLeft}>
+            <Ionicons name={subscription?.tier === 'free' ? 'sparkles-outline' : 'sparkles'} size={22} color={subscription?.tier === 'free' ? colors.foreground : '#FFF'} />
+            <View>
+              <Text style={[styles.subBannerTitle, { color: subscription?.tier === 'free' ? colors.foreground : '#FFF' }]}>
+                {subscription?.tier_info?.name || 'Free'}
+              </Text>
+              <Text style={[styles.subBannerPrice, { color: subscription?.tier === 'free' ? colors.mutedForeground : 'rgba(255,255,255,0.8)' }]}>
+                {subscription?.tier_info?.price === 0 ? 'Free Plan' : `$${subscription?.tier_info?.price}/mo`}
+              </Text>
+            </View>
+          </View>
+          {subscription?.tier !== 'premium' && (
+            <TouchableOpacity
+              testID="upgrade-btn"
+              style={[styles.upgradeBtn, { backgroundColor: subscription?.tier === 'free' ? colors.primary : '#FFF' }]}
+              onPress={() => upgradeTier(subscription?.tier === 'free' ? 'basic' : 'premium')}
+            >
+              <Text style={[styles.upgradeBtnText, { color: subscription?.tier === 'free' ? '#FFF' : '#7B61FF' }]}>
+                Upgrade
+              </Text>
+            </TouchableOpacity>
+          )}
+        </View>
+
+        {/* Subscription Tiers */}
+        {tiers && (
+          <View style={styles.tiersContainer}>
+            {Object.entries(tiers).map(([key, tier]: [string, any]) => {
+              const isActive = subscription?.tier === key;
+              const tierColor = key === 'premium' ? '#7B61FF' : key === 'basic' ? colors.primary : colors.mutedForeground;
+              return (
+                <TouchableOpacity
+                  key={key}
+                  testID={`tier-${key}`}
+                  style={[styles.tierCard, { borderColor: isActive ? tierColor : colors.border, backgroundColor: isActive ? tierColor + '10' : colors.card }]}
+                  onPress={() => upgradeTier(key)}
+                >
+                  <View style={styles.tierHeader}>
+                    <Text style={[styles.tierName, { color: isActive ? tierColor : colors.foreground }]}>{tier.name}</Text>
+                    {isActive && <View style={[styles.activeBadge, { backgroundColor: tierColor }]}><Text style={styles.activeBadgeText}>Current</Text></View>}
+                  </View>
+                  <Text style={[styles.tierPrice, { color: tierColor }]}>
+                    {tier.price === 0 ? 'Free' : `$${tier.price}/mo`}
+                  </Text>
+                  {tier.features.map((f: string, i: number) => (
+                    <View key={i} style={styles.tierFeatureRow}>
+                      <Ionicons name="checkmark-circle" size={14} color={tierColor} />
+                      <Text style={[styles.tierFeatureText, { color: colors.foreground }]}>{f}</Text>
+                    </View>
+                  ))}
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        )}
+
+        {/* Spending Overview */}
+        <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Spending Overview</Text>
+        <View style={styles.statsGrid}>
+          <View style={[styles.statCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={[styles.statValue, { color: colors.primary }]}>${analytics?.total_spent?.toFixed(2) || '0'}</Text>
+            <Text style={[styles.statLabel, { color: colors.mutedForeground }]}>Total Spent</Text>
+          </View>
+          <View style={[styles.statCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={[styles.statValue, { color: colors.foreground }]}>{analytics?.order_count || 0}</Text>
+            <Text style={[styles.statLabel, { color: colors.mutedForeground }]}>Orders</Text>
+          </View>
+          <View style={[styles.statCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={[styles.statValue, { color: colors.foreground }]}>${analytics?.avg_order_value?.toFixed(2) || '0'}</Text>
+            <Text style={[styles.statLabel, { color: colors.mutedForeground }]}>Avg. Order</Text>
+          </View>
+        </View>
+
+        {/* Spending by Restaurant (bar chart) */}
+        {analytics?.spending_by_restaurant?.length > 0 && (
+          <>
+            <Text style={[styles.sectionLabel, { color: colors.foreground, marginTop: 20 }]}>By Restaurant</Text>
+            {analytics.spending_by_restaurant.map((r: any, i: number) => (
+              <View key={i} testID={`restaurant-spend-${i}`} style={styles.barRow}>
+                <View style={styles.barLabel}>
+                  <Image source={{ uri: r.image }} style={styles.barAvatar} />
+                  <View style={styles.barLabelInfo}>
+                    <Text style={[styles.barName, { color: colors.foreground }]} numberOfLines={1}>{r.name}</Text>
+                    <Text style={[styles.barCount, { color: colors.mutedForeground }]}>{r.count} orders</Text>
+                  </View>
+                </View>
+                <View style={styles.barTrack}>
+                  <View style={[styles.barFill, { width: `${Math.max((r.total / maxSpend) * 100, 8)}%`, backgroundColor: colors.primary }]} />
+                </View>
+                <Text style={[styles.barValue, { color: colors.foreground }]}>${r.total.toFixed(2)}</Text>
+              </View>
+            ))}
+          </>
+        )}
+
+        {/* Top Items */}
+        {analytics?.top_items?.length > 0 && (
+          <>
+            <Text style={[styles.sectionLabel, { color: colors.foreground, marginTop: 20 }]}>Most Ordered</Text>
+            {analytics.top_items.map((item: any, i: number) => (
+              <View key={i} testID={`top-item-${i}`} style={[styles.topItemRow, { borderColor: colors.border }]}>
+                <View style={[styles.topItemRank, { backgroundColor: i === 0 ? colors.primary + '20' : colors.muted }]}>
+                  <Text style={[styles.topItemRankText, { color: i === 0 ? colors.primary : colors.mutedForeground }]}>#{i + 1}</Text>
+                </View>
+                <View style={styles.topItemInfo}>
+                  <Text style={[styles.topItemName, { color: colors.foreground }]}>{item.name}</Text>
+                  <Text style={[styles.topItemSub, { color: colors.mutedForeground }]}>{item.count}x ordered · ${item.total_spent.toFixed(2)} spent</Text>
+                </View>
+              </View>
+            ))}
+          </>
+        )}
+
+        <View style={{ height: 120 }} />
+      </ScrollView>
+    );
+  };
+
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>
       {/* Header */}
@@ -568,6 +724,7 @@ export default function AheadScreen() {
       {renderSubTabs()}
 
       {subTab === 'orders' && renderOrders()}
+      {subTab === 'insights' && renderInsights()}
       {subTab === 'settings' && renderSettings()}
       {subTab === 'chat' && renderChat()}
 
@@ -724,4 +881,40 @@ const styles = StyleSheet.create({
   notifConfirmBtn: { borderRadius: 100, paddingVertical: 14, alignItems: 'center', marginBottom: 8 },
   notifConfirmText: { color: '#FFF', fontSize: 16, fontWeight: '700' },
   notifViewDetails: { fontSize: 14, fontWeight: '600', textAlign: 'center', paddingVertical: 4 },
+
+  // Insights & Subscription
+  subBanner: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderRadius: 16, padding: 16, marginBottom: 16, borderWidth: 1 },
+  subBannerLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  subBannerTitle: { fontSize: 16, fontWeight: '800' },
+  subBannerPrice: { fontSize: 12, marginTop: 1 },
+  upgradeBtn: { paddingHorizontal: 16, paddingVertical: 8, borderRadius: 100 },
+  upgradeBtnText: { fontSize: 13, fontWeight: '700' },
+  tiersContainer: { gap: 10, marginBottom: 20 },
+  tierCard: { borderWidth: 2, borderRadius: 16, padding: 16 },
+  tierHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
+  tierName: { fontSize: 16, fontWeight: '800' },
+  activeBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 100 },
+  activeBadgeText: { color: '#FFF', fontSize: 10, fontWeight: '700' },
+  tierPrice: { fontSize: 22, fontWeight: '800', marginBottom: 10 },
+  tierFeatureRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
+  tierFeatureText: { fontSize: 13 },
+  statsGrid: { flexDirection: 'row', gap: 10, marginBottom: 8 },
+  statCard: { flex: 1, borderRadius: 16, padding: 14, borderWidth: 1, alignItems: 'center' },
+  statValue: { fontSize: 20, fontWeight: '800' },
+  statLabel: { fontSize: 11, marginTop: 4 },
+  barRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 12, gap: 8 },
+  barLabel: { flexDirection: 'row', alignItems: 'center', gap: 8, width: 130 },
+  barAvatar: { width: 28, height: 28, borderRadius: 6 },
+  barLabelInfo: { flex: 1 },
+  barName: { fontSize: 12, fontWeight: '600' },
+  barCount: { fontSize: 10 },
+  barTrack: { flex: 1, height: 8, borderRadius: 4, backgroundColor: 'rgba(128,128,128,0.15)', overflow: 'hidden' },
+  barFill: { height: 8, borderRadius: 4 },
+  barValue: { fontSize: 13, fontWeight: '700', width: 55, textAlign: 'right' },
+  topItemRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, borderBottomWidth: 1 },
+  topItemRank: { width: 32, height: 32, borderRadius: 8, justifyContent: 'center', alignItems: 'center' },
+  topItemRankText: { fontSize: 12, fontWeight: '800' },
+  topItemInfo: { flex: 1 },
+  topItemName: { fontSize: 14, fontWeight: '700' },
+  topItemSub: { fontSize: 12, marginTop: 1 },
 });
