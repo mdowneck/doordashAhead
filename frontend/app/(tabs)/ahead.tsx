@@ -710,7 +710,7 @@ const styles = StyleSheet.create({
   chatSendBtn: { width: 38, height: 38, borderRadius: 19, justifyContent: 'center', alignItems: 'center' },
 
   // Notification overlay
-  notifOverlay: { position: 'absolute', top: 50, left: 16, right: 16, borderRadius: 20, padding: 16, borderWidth: 1, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.3, shadowRadius: 12, elevation: 10, zIndex: 100 },
+  notifOverlay: { position: 'absolute', top: 50, left: 16, right: 16, borderRadius: 20, padding: 16, borderWidth: 1, elevation: 10, zIndex: 100 },
   notifHandle: { width: 36, height: 4, borderRadius: 2, backgroundColor: '#666', alignSelf: 'center', marginBottom: 12 },
   notifHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 12 },
   notifDDIcon: { width: 32, height: 32, borderRadius: 8, justifyContent: 'center', alignItems: 'center' },
