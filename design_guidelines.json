@@ -1,0 +1,107 @@
+{
+  "project_name": "DoorDash Ahead",
+  "archetype": "High-Contrast Brand Tailored (E-commerce/Food delivery)",
+  "theme": "Supports both Light and Dark mode (Dark mode is a required feature)",
+  "design_philosophy": "Frictionless, familiar DoorDash experience combined with high-utility AI configuration. Uses strong contrast, generous whitespace, pill-shaped UI elements, and signature DoorDash red to guide user action.",
+  "typography": {
+    "font_family": {
+      "heading": "Manrope, sans-serif",
+      "body": "Inter, sans-serif"
+    },
+    "scale": {
+      "h1": "text-3xl font-bold tracking-tight",
+      "h2": "text-2xl font-bold tracking-tight",
+      "h3": "text-xl font-semibold",
+      "h4": "text-lg font-semibold",
+      "body": "text-base leading-relaxed",
+      "small": "text-sm text-muted-foreground",
+      "micro": "text-xs font-medium uppercase tracking-wider"
+    },
+    "notes": "Headings must use Manrope to mimic DoorDash's geometric TT Norms font. Body uses Inter. Avoid completely centering text unless it's an empty state or isolated button."
+  },
+  "colors": {
+    "light": {
+      "background": "0 0% 100%",
+      "foreground": "0 0% 10%",
+      "primary": "10 100% 52%",
+      "primary_foreground": "0 0% 100%",
+      "card": "0 0% 100%",
+      "card_foreground": "0 0% 10%",
+      "border": "0 0% 90%",
+      "muted": "0 0% 96%",
+      "muted_foreground": "0 0% 45%"
+    },
+    "dark": {
+      "background": "0 0% 7%",
+      "foreground": "0 0% 98%",
+      "primary": "10 100% 52%",
+      "primary_foreground": "0 0% 100%",
+      "card": "0 0% 10%",
+      "card_foreground": "0 0% 98%",
+      "border": "0 0% 15%",
+      "muted": "0 0% 12%",
+      "muted_foreground": "0 0% 60%"
+    },
+    "brand_notes": "DoorDash Red (#FF3008 or HSL 10 100% 52%) is the primary accent. Use it for primary CTAs (Confirm Order, Save Settings). Dark mode uses a very dark gray (#121212) rather than pure black to soften the contrast slightly."
+  },
+  "layout_and_spacing": {
+    "container": "Use a mobile app simulator layout: max-w-md w-full mx-auto h-[100dvh] bg-background border-x border-border relative overflow-hidden flex flex-col shadow-2xl.",
+    "spacing_scale": "Use Tailwind standard (p-4, p-6). Emphasize vertical rhythm (gap-6) between distinct settings sections.",
+    "bottom_nav": "Fixed at the bottom. absolute bottom-0 w-full h-16 border-t border-border bg-background flex justify-around items-center z-50.",
+    "scroll_area": "The main content area must be flex-1 overflow-y-auto pb-20 (to account for the bottom nav)."
+  },
+  "components": {
+    "buttons": {
+      "primary": "Pill-shaped (rounded-full), bg-primary text-primary-foreground font-semibold py-3 px-6 hover:opacity-90 transition-opacity",
+      "secondary": "Pill-shaped, bg-muted text-foreground font-medium py-3 px-6 hover:bg-muted/80",
+      "outline": "Pill-shaped, border-2 border-border text-foreground py-3 px-6 hover:bg-muted"
+    },
+    "cards": {
+      "default": "rounded-2xl border border-border bg-card text-card-foreground shadow-sm overflow-hidden",
+      "highlight": "rounded-2xl border-2 border-primary/20 bg-primary/5 p-4"
+    },
+    "inputs_and_forms": {
+      "general": "Use Shadcn UI components but override border-radius to rounded-xl. Inputs must be h-12 for mobile touch targets.",
+      "toggles": "Shadcn Switch component. When checked, uses bg-primary.",
+      "slider": "Shadcn Slider for budget/autonomy level. Primary colored track.",
+      "pills": "For dietary restrictions, use selectable pill buttons (rounded-full px-4 py-2 border font-medium text-sm transition-colors). Active = bg-primary text-white; Inactive = bg-background border-border text-foreground."
+    },
+    "notification_overlay": {
+      "style": "Absolute positioning top-4 left-4 right-4 z-50 bg-card rounded-2xl shadow-xl border border-border p-4 animate-in slide-in-from-top-4",
+      "usage": "To simulate the 'One-tap' push notification. Must contain the food image, restaurant name, summary, and 'Tap to Confirm' action."
+    }
+  },
+  "icons": {
+    "library": "lucide-react",
+    "recommendations": "Home, ShoppingBag, Search, Sparkles (for Ahead Tab), User, Settings, Bell, ChevronRight, MessageSquare, Clock"
+  },
+  "media": {
+    "ramen_food": {
+      "url": "https://images.pexels.com/photos/6646358/pexels-photo-6646358.jpeg",
+      "description": "Top view of a vibrant ramen bowl with egg and vegetables."
+    },
+    "burger_food": {
+      "url": "https://images.pexels.com/photos/28893500/pexels-photo-28893500.jpeg",
+      "description": "Gourmet burger and fries diner meal."
+    },
+    "user_avatar": {
+      "url": "https://images.unsplash.com/photo-1762522926157-bcc04bf0b10a?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDk1Nzl8MHwxfHNlYXJjaHwyfHxwcm9maWxlJTIwcGljdHVyZSUyMHBvcnRyYWl0JTIwc21pbGluZ3xlbnwwfHx8fDE3NzUxNjgzNzl8MA&ixlib=rb-4.1.0&q=85",
+      "description": "Smiling man in white shirt for profile picture."
+    }
+  },
+  "interactive_and_motion": {
+    "hover_states": "Subtle opacity or slight scale (scale-95 on active) for buttons. Ensure text colors don't vanish on hover.",
+    "transitions": "Use Framer Motion for Tab content switching (fade and slight slide-x) and for expanding order details.",
+    "accessibility": "All interactive elements (buttons, inputs, tabs, notification cards) MUST have data-testid attributes (e.g., data-testid='ahead-tab', data-testid='confirm-order-btn')."
+  },
+  "instructions_to_main_agent": [
+    "Build this as a mobile PWA experience. Wrap the main App in a container with classes like `flex justify-center items-center h-screen bg-black/5` and an inner device container `w-full max-w-[400px] h-[850px] bg-background relative overflow-hidden shadow-2xl sm:rounded-[2.5rem] sm:border-[8px] border-zinc-900`.",
+    "Implement a Bottom Navigation Bar with 4-5 icons. The 'Ahead' tab (use a Sparkles icon) must be clearly active.",
+    "The 'Ahead' view should contain sub-navigation (e.g., segmented control or simple tabs) for 'Upcoming/History', 'Settings', and 'Chatbot'.",
+    "Implement Dark Mode toggle globally (likely in the profile or header). Provide a seamless switch.",
+    "Settings Section must include: Autonomy level (Slider/Radio), Budget per meal, Dietary Restrictions (Multi-select pills), and Schedule.",
+    "Demonstrate the 'One-tap confirm' feature by having a 'Simulate Order Notification' button that triggers a pop-down notification overlay. Clicking the notification should reveal an Order Summary with the Ramen image and a 'Confirm' CTA.",
+    "Ensure Shadcn UI is properly initialized and components (Slider, Switch, Tabs, Select, Button, Card) are utilized.",
+    "CRITICAL: Add `data-testid` to EVERY clickable or selectable item."
+  ]
+}
